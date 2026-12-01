@@ -1409,7 +1409,7 @@ function repairTeamConfig() {
 // disappear from every dashboard, assignee picker and call list the moment this code is
 // deployed — no manual step needed. removeDepartedMembers() can still be run once to
 // physically delete their TeamConfig rows too (optional cleanup, not required).
-const DEPARTED_MEMBER_IDS_ = ["saraswati", "khushi", "karan", "samanta"];
+const DEPARTED_MEMBER_IDS_ = ["saraswati", "khushi", "karan", "samanta", "charu"];
 
 // The core team lives only in the app's built-in list (DEFAULT_TEAM in App.jsx), not in
 // the TeamConfig sheet — the app merges them in on screen. The server-side attendance
@@ -2634,6 +2634,7 @@ function attendanceWatchdog() {
     ctx.pushes.forEach(p => { try { sendPushToUser_(p.name, p.title, p.body, "/", p.tag, { kind: "attendance" }); } catch (e) {} });
     try { sweepStaleCalls_(); } catch (e) { Logger.log("sweepStaleCalls_ failed: " + e); }
     try { projectsWatchdog_(); } catch (e) { Logger.log("projectsWatchdog_ failed: " + e); }
+    try { handoverCharuToKashish_(); } catch (e) { Logger.log("handover failed: " + e); }
   } finally {
     lock.releaseLock();
   }
@@ -2666,15 +2667,27 @@ const FLEX_QUARTER_UNTIL_MIN_ = 11 * 60;    // up to 11:00 AM → ¼ day
 const NO_ATTENDANCE_IDS_ = ["jagdish"];       // on the team for tasks, not tracked for attendance
 const REPORT_START_ = "2026-11-23";            // attendance/salary counting starts fresh from here
 
-function requiredSignOutMin_(inMin) {
-  if (inMin < 9 * 60) return 18 * 60;
-  if (inMin <= FLEX_LAST_FULL_MIN_) return 18 * 60 + 15 + Math.floor((inMin - 9 * 60) / 15) * 15;
-  return 19 * 60 + 15;
+// v23 — personal shifts. Pari (HR): sign in 9:00–10:00, sign out 8 h later (5:00–6:00 PM).
+const SHIFT_RULES_ = {
+  pari: { early: 17 * 60, base: 17 * 60, lastFull: 10 * 60, quarterUntil: 11 * 60, lateOut: 18 * 60 }
+};
+const DEFAULT_SHIFT_ = { early: 18 * 60, base: 18 * 60 + 15, lastFull: FLEX_LAST_FULL_MIN_, quarterUntil: FLEX_QUARTER_UNTIL_MIN_, lateOut: 19 * 60 + 15 };
+function shiftOf_(userId) { return SHIFT_RULES_[String(userId || "").toLowerCase()] || DEFAULT_SHIFT_; }
+function requiredSignOutMin_(inMin, userId) {
+  const r = shiftOf_(userId);
+  if (inMin < 9 * 60) return r.early;
+  if (inMin <= r.lastFull) return r.base + Math.floor((inMin - 9 * 60) / 15) * 15;
+  return r.lateOut;
 }
-function lateCutFor_(inMin) {
-  if (inMin <= FLEX_LAST_FULL_MIN_) return 0;
-  if (inMin <= FLEX_QUARTER_UNTIL_MIN_) return 0.25;
+function lateCutFor_(inMin, userId) {
+  const r = shiftOf_(userId);
+  if (inMin <= r.lastFull) return 0;
+  if (inMin <= r.quarterUntil) return 0.25;
   return 0.5;
+}
+function fmtMin12_(m) {
+  const h = Math.floor(m / 60), mm = m % 60;
+  return ((h + 11) % 12 + 1) + ":" + String(mm).padStart(2, "0") + " " + (h >= 12 ? "PM" : "AM");
 }
 function attendanceTeam_() {
   return allTeam_().filter(m => m.active !== false && !m.isAdmin && NO_ATTENDANCE_IDS_.indexOf(String(m.id)) === -1);
@@ -2703,22 +2716,24 @@ function processDay_(ctx, dateKey, byUser, team, shifts, isFinal, nowMin, offDay
     const halfDay = leaveType === "Half Day";
 
     if (events.length === 0) {
-      if (live && !isFinal && !halfDay && nowMin >= 9 * 60 + 50 && nowMin <= FLEX_LAST_FULL_MIN_) {
-        remindOnce_(ctx, "signin", dateKey, member, "🕘 Sign in by 10:14 AM", "Sign in before 10:15 AM for a full day. After that ¼ day is cut (after 11 AM, ½ day).");
+      const sh = shiftOf_(member.id);
+      if (live && !isFinal && !halfDay && nowMin >= sh.lastFull - 20 && nowMin <= sh.lastFull) {
+        remindOnce_(ctx, "signin", dateKey, member, "🕘 Sign in by " + fmtMin12_(sh.lastFull), "Sign in by " + fmtMin12_(sh.lastFull) + " for a full day. After that ¼ day is cut (after 11 AM, ½ day).");
       }
       return;
     }
 
     const firstWork = events.find(e => e.status === "Working" || e.status === "Meeting");
     const inMin = firstWork ? istMinutes_(firstWork.time) : null;
-    const outMin = inMin !== null ? requiredSignOutMin_(inMin) : 19 * 60 + 15;
+    const outMin = inMin !== null ? requiredSignOutMin_(inMin, member.id) : shiftOf_(member.id).lateOut;
     const outHhmm = minToHhmm_(outMin);
 
     // LATE (¼ / ½ day cut)
     if (firstWork && !halfDay) {
-      const cut = lateCutFor_(inMin);
-      if (cut === 0.25) addFlag_(ctx, dateKey, member.id, member.name, "LATE_QUARTER", "Signed in at " + fmt12_(firstWork.time) + " (after 10:14 AM) — ¼ day cut", inMin - FLEX_LAST_FULL_MIN_);
-      if (cut === 0.5) addFlag_(ctx, dateKey, member.id, member.name, "LATE_HALF", "Signed in at " + fmt12_(firstWork.time) + " (after 11:00 AM) — ½ day cut", inMin - FLEX_LAST_FULL_MIN_);
+      const cut = lateCutFor_(inMin, member.id);
+      const lf = shiftOf_(member.id).lastFull;
+      if (cut === 0.25) addFlag_(ctx, dateKey, member.id, member.name, "LATE_QUARTER", "Signed in at " + fmt12_(firstWork.time) + " (after " + fmtMin12_(lf) + ") — ¼ day cut", inMin - lf);
+      if (cut === 0.5) addFlag_(ctx, dateKey, member.id, member.name, "LATE_HALF", "Signed in at " + fmt12_(firstWork.time) + " (after 11:00 AM) — ½ day cut", inMin - lf);
     }
 
     // LUNCH
@@ -3272,7 +3287,7 @@ function getAttendanceReport(viewerId, year, month) {
         const first = ev.find(e => e.status === "Working" || e.status === "Meeting") || ev[0];
         const lastEv = ev[ev.length - 1];
         cell.inAt = Utilities.formatDate(first.time, "Asia/Kolkata", "HH:mm");
-        cell.requiredOut = minToHhmm_(requiredSignOutMin_(istMinutes_(first.time)));
+        cell.requiredOut = minToHhmm_(requiredSignOutMin_(istMinutes_(first.time), mem.id));
         if (lastEv.status === "Signed Out") cell.outAt = Utilities.formatDate(lastEv.time, "Asia/Kolkata", "HH:mm");
         const until = k === today ? new Date(nowMs) : null;
         cell.workedMin = Math.round(workingMsOf_(ev, until) / 60000);
@@ -4066,4 +4081,94 @@ function projectsWatchdog_() {
       pmNotify_([map[p.leadId]], "project_alert", p, "📊 Monday check-in: post this week's status for " + p.name, "WTC Hub", "updates");
     }
   });
+}
+
+
+// ============================================================
+// v23 — ONE-TIME HANDOVER: Charu has left; her open work goes to Kashish Jain.
+// Runs once by itself (from the 10-minute watchdog) after this code is deployed, and can
+// also be run by hand: handoverCharuToKashish_(). Completed/archived history is NOT changed.
+//   • open tasks + recurring (routine) tasks assigned to Charu → Kashish Jain
+//   • upcoming, not-yet-published Content Calendar entries → Kashish Jain
+//   • project memberships (and Lead role) → Kashish, same role
+// ============================================================
+function handoverCharuToKashish_() {
+  const props = PropertiesService.getScriptProperties();
+  const KEY = "handover_charu_kashish_v23";
+  if (props.getProperty(KEY)) return;
+  const FROM = "Charu", TO = "Kashish Jain", FROM_ID = "charu", TO_ID = "kashishjain";
+  // Called from the watchdog, which already holds the script lock.
+  {
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    const swap = (cell) => {
+      const names = String(cell || "").split(",").map(x => x.trim()).filter(Boolean);
+      if (names.indexOf(FROM) === -1) return null;
+      const out = [];
+      names.forEach(n => { const v = n === FROM ? TO : n; if (out.indexOf(v) === -1) out.push(v); });
+      return out.join(", ");
+    };
+    // 1) Tasks — only open, not archived
+    const tSheet = ss.getSheetByName("Tasks");
+    const tLast = tSheet.getLastRow();
+    let moved = 0;
+    const titles = [];
+    if (tLast > 1) {
+      const vals = tSheet.getRange(2, 1, tLast - 1, 14).getValues();
+      for (let i = 0; i < vals.length; i++) {
+        const r = vals[i];
+        if (!r[0] || r[6] === "Completed" || String(r[13]) === "Yes") continue;
+        const nv = swap(r[1]);
+        if (nv === null) continue;
+        tSheet.getRange(i + 2, 2).setValue(nv);
+        moved++;
+        if (titles.length < 5) titles.push(String(r[2]).slice(0, 60));
+      }
+    }
+    // 2) Content Calendar — upcoming entries not yet published
+    let cal = 0;
+    try {
+      const cSheet = getContentSheet_();
+      const cLast = cSheet.getLastRow();
+      const today = getIndiaDate();
+      if (cLast > 1) {
+        const cv = cSheet.getRange(2, 1, cLast - 1, 8).getValues();
+        for (let i = 0; i < cv.length; i++) {
+          const r = cv[i];
+          if (!r[0] || r[7] === "Published") continue;
+          const d = r[5] instanceof Date ? formatDateSafe_(r[5]) : String(r[5] || "").slice(0, 10);
+          if (d && d < today) continue;
+          const nv = swap(r[6]);
+          if (nv === null) continue;
+          cSheet.getRange(i + 2, 7).setValue(nv);
+          cal++;
+        }
+        if (cal) refreshContentCache_();
+      }
+    } catch (e) { Logger.log("handover calendar: " + e); }
+    // 3) Projects — membership / Lead
+    let proj = 0;
+    try {
+      readProjects_().forEach(p => {
+        let changed = false;
+        if (String(p.leadId) === FROM_ID) { p.leadId = TO_ID; changed = true; }
+        const m = (p.members || []).find(x => String(x.id) === FROM_ID);
+        if (m) {
+          const hasTo = (p.members || []).some(x => String(x.id) === TO_ID) || String(p.leadId) === TO_ID;
+          p.members = (p.members || []).filter(x => String(x.id) !== FROM_ID);
+          if (!hasTo) p.members.push({ id: TO_ID, role: m.role });
+          changed = true;
+        }
+        p.members = (p.members || []).filter(x => String(x.id) !== String(p.leadId));
+        if (changed) { writeProject_(p); logProject_(p.id, "WTC Hub", "Charu's place on this project handed over to Kashish Jain"); proj++; }
+      });
+    } catch (e) { Logger.log("handover projects: " + e); }
+    props.setProperty(KEY, JSON.stringify({ at: getIndiaTimeISO(), tasks: moved, calendar: cal, projects: proj }));
+    if (moved || cal || proj) {
+      addToInbox(TO, { type: "new_task", taskId: "", from: "WTC Hub", priority: "High",
+        title: "Charu's work is now yours: " + moved + " open task" + (moved === 1 ? "" : "s") + (cal ? ", " + cal + " calendar entr" + (cal === 1 ? "y" : "ies") : "") + (proj ? ", " + proj + " project" + (proj === 1 ? "" : "s") : "") + (titles.length ? " — e.g. " + titles.join("; ") : "") });
+    }
+    addToInbox("Shivendra Singh", { type: "project_status", taskId: "", from: "WTC Hub", priority: "Medium",
+      title: "✅ Handover done: " + moved + " open tasks, " + cal + " calendar entries and " + proj + " projects moved from Charu to Kashish Jain" });
+    pmBump_();
+  }
 }

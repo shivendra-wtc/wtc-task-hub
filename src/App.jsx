@@ -246,7 +246,7 @@ const DEFAULT_TEAM = [
   // organization. The backend's getTeam() also hides them automatically (see
   // DEPARTED_MEMBER_IDS_ in Code.gs), so no manual step is needed.
 ];
-const DEPARTED_MEMBER_IDS = ['saraswati', 'khushi', 'karan', 'samanta'];
+const DEPARTED_MEMBER_IDS = ['saraswati', 'khushi', 'karan', 'samanta', 'charu'];
 
 // Turns whatever was typed into a safe, openable web address: adds https:// when missing
 // (people often paste "drive.google.com/…"), and refuses anything that isn't http/https.
@@ -911,18 +911,18 @@ function App() {
     return !!record && WORK_STATUSES.includes(record.status);
   };
 
-  // v20 — NOTIFICATION sound made clearly noticeable: a bright bell "ping-ping-PING"
-  // (G6, G6, C7 with a bell overtone) through the loud output chain, ~0.9 s long.
-  // The old version was a tiny wav click that many phones barely played.
+  // v23 — NOTIFICATION sound: calm, ~1.5 s. Two soft rounded notes (G5 → C6), sine with a
+  // gentle swell and a long, smooth fade — noticeable but never sharp.
   const playNotifSound = () => {
     try {
       const ctx = getRingCtx_();
       if (!ctx) throw new Error('no-ctx');
-      const out = loudOut_(ctx);
+      const out = ctx.createGain();
+      out.gain.value = 1;
+      out.connect(ctx.destination);
       const t0 = ctx.currentTime + 0.02;
-      bellNote_(ctx, out, 1567.98, t0, 0.28, 0.9);
-      bellNote_(ctx, out, 1567.98, t0 + 0.17, 0.28, 0.9);
-      bellNote_(ctx, out, 2093.0, t0 + 0.36, 0.6, 1.0);
+      softNote_(ctx, out, 783.99, t0, 1.7, 0.42);
+      softNote_(ctx, out, 1046.5, t0 + 0.2, 2.0, 0.38);
     } catch (e) {
       try {
         const audio = new Audio('data:audio/wav;base64,UklGRlwFAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YTgFAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGnt/yv2wiBTGH0PLTgjMGHm7A7+OZURE');
@@ -1084,6 +1084,19 @@ function App() {
     return comp;
   };
   // A bell-like note: fundamental + quieter 2.76x overtone, fast attack, ringing decay.
+  // v23 — a soft, rounded note (sine + a whisper of the octave), slow swell and long fade.
+  const softNote_ = (ctx, out, freq, at, dur, peak) => {
+    [[freq, 'sine', peak], [freq * 2, 'sine', peak * 0.12]].forEach(([f, type, g]) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type; osc.frequency.value = f;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(g, at + 0.035);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      osc.connect(gain); gain.connect(out);
+      osc.start(at); osc.stop(at + dur + 0.05);
+    });
+  };
   const bellNote_ = (ctx, out, freq, at, dur, peak) => {
     [[freq, 'triangle', peak], [freq * 2.76, 'sine', peak * 0.35]].forEach(([f, type, g]) => {
       const osc = ctx.createOscillator();
@@ -1170,37 +1183,36 @@ function App() {
     if (incomingCallTimeoutRef.current) { clearTimeout(incomingCallTimeoutRef.current); incomingCallTimeoutRef.current = null; }
   };
 
-  // TASK REMINDER sound (v20) — still the "knock-knock" so people recognise it, but now
-  // LOUD and lasting a full 4 seconds: five rounds of a double knock, each knock with a
-  // punchy low body plus a bright click on top, all through the loud output chain.
+  // TASK REMINDER sound (v23) — pleasant but attention-getting, ~4.5 s.
+  // A warm marimba-style melody (C5–E5–G5, then E5–G5–C6, then the full rise to a ringing
+  // high C6) — friendly enough not to annoy, distinct enough that people check at once.
   const playReminderTone = () => {
     try {
       const ctx = getRingCtx_();
       if (!ctx) return;
-      const out = loudOut_(ctx);
+      const out = ctx.createDynamicsCompressor();
+      out.threshold.value = -18; out.knee.value = 8; out.ratio.value = 4; out.attack.value = 0.005; out.release.value = 0.2;
+      const makeup = ctx.createGain(); makeup.gain.value = 1.25;
+      out.connect(makeup); makeup.connect(ctx.destination);
       const t0 = ctx.currentTime + 0.03;
-      const knock = (at, freq) => {
-        [[freq, 'square', 0.95, 0.14, 1800], [freq * 3, 'triangle', 0.5, 0.07, 6000]].forEach(([f, type, peak, len, cut]) => {
+      const mallet = (freq, at, dur, peak) => {
+        [[freq, 'triangle', peak], [freq * 4, 'sine', peak * 0.08], [freq * 2, 'sine', peak * 0.18]].forEach(([f, type, g]) => {
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
-          const filter = ctx.createBiquadFilter();
           osc.type = type; osc.frequency.value = f;
-          filter.type = 'lowpass'; filter.frequency.value = cut;
-          gain.gain.setValueAtTime(0.001, at);
-          gain.gain.exponentialRampToValueAtTime(peak, at + 0.004);
-          gain.gain.exponentialRampToValueAtTime(0.001, at + len);
-          osc.connect(filter); filter.connect(gain); gain.connect(out);
-          osc.start(at); osc.stop(at + len + 0.03);
+          gain.gain.setValueAtTime(0.0001, at);
+          gain.gain.exponentialRampToValueAtTime(g, at + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+          osc.connect(gain); gain.connect(out);
+          osc.start(at); osc.stop(at + dur + 0.05);
         });
       };
-      // 5 rounds, 0.86 s apart = a full 4 s of knocking
-      for (let r = 0; r < 5; r++) {
-        const at = t0 + r * 0.86;
-        knock(at, 560);
-        knock(at + 0.17, 500);
-        knock(at + 0.34, 560);
-      }
-      try { if (navigator.vibrate) navigator.vibrate([180, 80, 180, 420, 180, 80, 180, 420, 180, 80, 180]); } catch (e) {}
+      const C5 = 523.25, E5 = 659.25, G5 = 783.99, C6 = 1046.5;
+      [[C5, 0], [E5, 0.16], [G5, 0.32]].forEach(([f, d]) => mallet(f, t0 + d, 0.9, 0.5));
+      [[E5, 1.35], [G5, 1.51], [C6, 1.67]].forEach(([f, d]) => mallet(f, t0 + d, 0.9, 0.52));
+      [[C5, 2.75], [E5, 2.91], [G5, 3.07]].forEach(([f, d]) => mallet(f, t0 + d, 0.8, 0.5));
+      mallet(C6, t0 + 3.25, 2.2, 0.58);
+      try { if (navigator.vibrate) navigator.vibrate([120, 80, 120, 900, 120, 80, 120, 900, 300]); } catch (e) {}
     } catch (e) {}
   };
 
@@ -2025,8 +2037,14 @@ function App() {
   // v16 — FLEXIBLE SHIFT (same rule as the server, see Code.gs):
   // sign in 9:00–10:14 → sign out 9h15m later in 15-min slots (before 9:00 → 6 PM);
   // 10:15–11:00 → ¼ day cut, after 11:00 → ½ day cut, both sign out 7:15 PM.
-  const requiredOutMin = (inMin) => inMin < 540 ? 1080 : inMin <= 614 ? 1095 + Math.floor((inMin - 540) / 15) * 15 : 1155;
-  const lateCutOf = (inMin) => inMin <= 614 ? 0 : inMin <= 660 ? 0.25 : 0.5;
+  // v23 — personal shift for Pari (HR): sign in 9:00–10:00, sign out 8 h later (5–6 PM).
+  const SHIFT_RULES = {
+    default: { early: 1080, base: 1095, lastFull: 614, quarterUntil: 660, lateOut: 1155, startLabel: '9:00–10:14 AM' },
+    pari: { early: 1020, base: 1020, lastFull: 600, quarterUntil: 660, lateOut: 1080, startLabel: '9:00–10:00 AM' },
+  };
+  const shiftRuleOf = (id) => SHIFT_RULES[String(id || '').toLowerCase()] || SHIFT_RULES.default;
+  const requiredOutMin = (inMin, id = currentUser) => { const r = shiftRuleOf(id); return inMin < 540 ? r.early : inMin <= r.lastFull ? r.base + Math.floor((inMin - 540) / 15) * 15 : r.lateOut; };
+  const lateCutOf = (inMin, id = currentUser) => { const r = shiftRuleOf(id); return inMin <= r.lastFull ? 0 : inMin <= r.quarterUntil ? 0.25 : 0.5; };
   const minToClock = (m) => fmtClock(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
   const todayKeyIST = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const isOffToday = () => new Date().getDay() === 0 || holidays.some(h => String(h.date).slice(0, 10) === todayKeyIST());
@@ -2061,12 +2079,12 @@ function App() {
       return out;
     }
     if (ev.length === 0) {
-      if (nm > 614 && nm < 1155) out.push({ kind: 'bad', text: 'Not signed in' });
+      if (nm > shiftRuleOf(userId).lastFull && nm < shiftRuleOf(userId).lateOut) out.push({ kind: 'bad', text: 'Not signed in' });
       return out;
     }
     const first = firstInOf(log);
     if (first) {
-      const cut = lateCutOf(first.min);
+      const cut = lateCutOf(first.min, userId);
       if (cut === 0.25) out.push({ kind: 'warn', text: '¼ day cut (late)' });
       if (cut === 0.5) out.push({ kind: 'bad', text: '½ day cut (late)' });
     }
@@ -2075,7 +2093,7 @@ function App() {
     if (lunch.taken && !lunch.onLunch && lunch.usedMin > attRules.lunchMinutes + attRules.lunchTolerance) out.push({ kind: 'warn', text: `Long lunch ${Math.round(lunch.usedMin)}m` });
     if (!lunch.taken && lunch.afterWindow) out.push({ kind: 'warn', text: 'Lunch not marked' });
     const last = ev[ev.length - 1];
-    const outMin = first ? requiredOutMin(first.min) : 1155;
+    const outMin = first ? requiredOutMin(first.min, userId) : shiftRuleOf(userId).lateOut;
     if (last.status !== 'Signed Out' && nm >= outMin + 15) out.push({ kind: 'bad', text: `Past sign-out time (${minToClock(outMin)})` });
     if (last.status === 'Signed Out' && first) {
       const lm = last.time.getHours() * 60 + last.time.getMinutes();
@@ -2660,9 +2678,10 @@ function App() {
       const first = firstInOf(myLiveLog || attendance.find(a => a.userId === currentUser)?.log);
       if (!first) {
         const nm = nowMinutes();
-        return nm <= 614
-          ? `You haven't signed in yet. If you sign in now, your sign-out time will be ${minToClock(requiredOutMin(nm))}. Sign in by 10:14 AM for a full day.`
-          : `You haven't signed in yet. It is past 10:14 AM, so signing in now cuts ${nm <= 660 ? '¼' : '½'} day and your sign-out time will be 7:15 PM.`;
+        const sr = shiftRuleOf(currentUser);
+        return nm <= sr.lastFull
+          ? `You haven't signed in yet. If you sign in now, your sign-out time will be ${minToClock(requiredOutMin(nm))}. Sign in by ${minToClock(sr.lastFull)} for a full day.`
+          : `You haven't signed in yet. It is past ${minToClock(sr.lastFull)}, so signing in now cuts ${nm <= sr.quarterUntil ? '¼' : '½'} day and your sign-out time will be ${minToClock(sr.lateOut)}.`;
       }
       const out = requiredOutMin(first.min);
       const left = out - nowMinutes();
@@ -2913,12 +2932,10 @@ function App() {
     try {
       const ctx = getRingCtx_();
       if (!ctx) return;
-      // v20 — louder: C6 → E6 → G6 → C7 sparkle arpeggio through the loud output chain.
-      const out = loudOut_(ctx);
+      // v23 — calmer task-complete chime: soft C5 → E5 → G5 → C6 rise, ~1.5 s.
+      const out = ctx.createGain(); out.gain.value = 1; out.connect(ctx.destination);
       const t0 = ctx.currentTime + 0.02;
-      [1046.5, 1318.51, 1567.98, 2093.0].forEach((freq, idx) => {
-        bellNote_(ctx, out, freq, t0 + idx * 0.11, idx === 3 ? 0.7 : 0.3, 0.9);
-      });
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => softNote_(ctx, out, freq, t0 + idx * 0.1, idx === 3 ? 1.2 : 0.6, 0.36));
     } catch (e) {}
   };
 
@@ -6067,7 +6084,7 @@ function App() {
                     <span className="att-status-dot" style={{ background: attendanceColors[myStatus] }}></span>
                     <div>
                       <div className="att-status-label">{myStatus}</div>
-                      <div className="att-shift"><FiClock /> {offToday ? 'Week off today — signing in counts as an extra working day' : `Flexible start 9:00–10:14 AM · Lunch ${fmtClock(attRules.lunchStart)}–${fmtClock(attRules.lunchEnd)} (${attRules.lunchMinutes} min)`}</div>
+                      <div className="att-shift"><FiClock /> {offToday ? 'Week off today — signing in counts as an extra working day' : `Flexible start ${shiftRuleOf(currentUser).startLabel} · Lunch ${fmtClock(attRules.lunchStart)}–${fmtClock(attRules.lunchEnd)} (${attRules.lunchMinutes} min)`}</div>
                     </div>
                   </div>
                   <div className="att-metrics">
@@ -6086,10 +6103,10 @@ function App() {
                 </div>
 
                 {!offToday && !first && !signedIn && (
-                  <div className={`att-note ${nmNow > 614 ? 'att-note-bad' : 'att-note-info'}`}>
-                    🕘 {nmNow <= 614
-                      ? `Sign in by 10:14 AM for a full day. Signing in now → sign-out at ${minToClock(requiredOutMin(nmNow))}.`
-                      : nmNow <= 660 ? 'It is after 10:14 AM — signing in now cuts ¼ day (sign-out 7:15 PM).' : 'It is after 11:00 AM — signing in now cuts ½ day (sign-out 7:15 PM).'}
+                  <div className={`att-note ${nmNow > shiftRuleOf(currentUser).lastFull ? 'att-note-bad' : 'att-note-info'}`}>
+                    🕘 {nmNow <= shiftRuleOf(currentUser).lastFull
+                      ? `Sign in by ${minToClock(shiftRuleOf(currentUser).lastFull)} for a full day. Signing in now → sign-out at ${minToClock(requiredOutMin(nmNow))}.`
+                      : nmNow <= shiftRuleOf(currentUser).quarterUntil ? `It is after ${minToClock(shiftRuleOf(currentUser).lastFull)} — signing in now cuts ¼ day (sign-out ${minToClock(shiftRuleOf(currentUser).lateOut)}).` : `It is after 11:00 AM — signing in now cuts ½ day (sign-out ${minToClock(shiftRuleOf(currentUser).lateOut)}).`}
                   </div>
                 )}
                 {first && cut > 0 && !offToday && (
@@ -6114,7 +6131,7 @@ function App() {
                 )}
                 {warnings.filter(w => /^Past sign-out|^Not signed in/.test(w.text)).map(w => (
                   <div key={w.text} className="att-note att-note-bad">
-                    <FiAlertTriangle /> {w.text.startsWith('Past') ? `Your sign-out time was ${minToClock(outMin || 1155)} — sign out before you leave. A forgotten sign-out is closed automatically at night and counts as a strike.` : 'You have not signed in yet.'}
+                    <FiAlertTriangle /> {w.text.startsWith('Past') ? `Your sign-out time was ${minToClock(outMin || shiftRuleOf(currentUser).lateOut)} — sign out before you leave. A forgotten sign-out is closed automatically at night and counts as a strike.` : 'You have not signed in yet.'}
                   </div>
                 ))}
 
@@ -6167,7 +6184,7 @@ function App() {
                         <div className="status-details">
                           <strong>{member.displayName} {member.isHR ? '(HR)' : ''}</strong>
                           <span className="status-text" style={{color: attendanceColors[status]}}>{status === 'Not Signed In' && isOffToday() ? 'Week off' : status}</span>
-                          <span className="status-time">⏱ {times.working} · ☕ {times.breaks}{mFirst ? ` · in ${mFirst.time.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} → out ${minToClock(requiredOutMin(mFirst.min))}` : ''}</span>
+                          <span className="status-time">⏱ {times.working} · ☕ {times.breaks}{mFirst ? ` · in ${mFirst.time.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} → out ${minToClock(requiredOutMin(mFirst.min, member.id))}` : ''}</span>
                           {warns.length > 0 && (
                             <span className="status-warns">{warns.map(w => <span key={w.text} className={`warn-chip ${w.kind}`}>{w.text}</span>)}</span>
                           )}

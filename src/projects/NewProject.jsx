@@ -90,7 +90,7 @@ export default function NewProject({ me, team, channelGroups, customTemplates, p
       name: '', icon: t.icon, color: t.color, brand: brands[0] || '', keyDate: key, keyDateLabel: t.keyDateLabel || 'Key date',
       milestones: (t.milestones || []).map(m => ({ id: m.id, label: m.label, date: addDaysYmd(key, m.offset), offset: m.offset })),
       start: '', startTouched: false,
-      description: '', leadId: me.id, members: [], kpis: (t.kpis || []).map(k => ({ ...k, target: '' })), qc: true, autoCalendar: true,
+      description: '', leadId: me.id, members: [], kpis: (t.kpis || []).map(k => ({ ...k, target: '' })), qc: true, autoCalendar: true, draft: true,
     });
     setPreview(null);
     setErr('');
@@ -176,7 +176,7 @@ export default function NewProject({ me, team, channelGroups, customTemplates, p
       milestones: (form.milestones || []).filter(m => m.label.trim() && m.date).map(m => ({ id: m.id, label: m.label.trim(), date: m.date })),
       members: form.members.filter(m => m.id !== form.leadId), description: form.description.trim(),
       phases: tpl.phases, kpis: form.kpis.filter(k => k.name.trim()).map((k, i) => ({ id: 'k' + i, name: k.name.trim(), unit: k.unit || '', target: Number(k.target) || 0, history: [] })),
-      brief: { objective: form.description.trim() }, links: [], settings: { qc: form.qc, autoCalendar: form.autoCalendar },
+      brief: { objective: form.description.trim() }, links: [], settings: { qc: form.qc, autoCalendar: form.autoCalendar }, draft: !!form.draft,
     };
     const tasks = rows.map(r => ({ key: r.key, taskDetails: r.title.trim(), assignedTo: [r.assignee], targetDate: r.due, start: r.start, phase: r.phase,
       effort: r.effort, deps: r.deps.filter(k => rows.some(x => x.key === k)), priority: r.priority, channel: r.channel || 'Other', format: r.format }));
@@ -381,6 +381,7 @@ export default function NewProject({ me, team, channelGroups, customTemplates, p
           <div className="np-toggles">
             <label><input type="checkbox" checked={form.qc} onChange={e => setForm({ ...form, qc: e.target.checked })} /> Final QC by PC / Shivendra after the Lead approves a deliverable</label>
             <label><input type="checkbox" checked={form.autoCalendar} onChange={e => setForm({ ...form, autoCalendar: e.target.checked })} /> Add approved content to the Content Calendar automatically</label>
+            <label className="np-draft-opt"><input type="checkbox" checked={!!form.draft} onChange={e => setForm({ ...form, draft: e.target.checked })} /> <span><b>Save as a draft first</b> — only you and PC can see it; the team gets their tasks and notifications when you press “Make live”</span></label>
           </div>
           {err && <p className="pm-err">{err}</p>}
           <div className="np-foot">
@@ -437,7 +438,7 @@ export default function NewProject({ me, team, channelGroups, customTemplates, p
           <div className="np-foot sticky">
             <button className="pm-btn ghost" onClick={() => setStep(2)}>← Back</button>
             <span className="np-foot-note">{parseYmd(form.keyDate) < new Date() ? '⚠️ The key date is in the past.' : `${diffDays(todayYmd(), form.keyDate)} days to ${form.keyDateLabel.toLowerCase()}`}</span>
-            <button className="pm-btn primary" disabled={busy} onClick={create}>{busy ? 'Creating…' : 'Create project ✓'}</button>
+            <button className="pm-btn primary" disabled={busy} onClick={create}>{busy ? 'Creating…' : form.draft ? 'Save draft ✓' : 'Create project ✓'}</button>
           </div>
         </div>
       )}

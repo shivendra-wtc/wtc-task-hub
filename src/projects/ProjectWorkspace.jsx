@@ -118,6 +118,19 @@ export default function ProjectWorkspace(props) {
           </div>
         </div>
       </div>
+      {project.status === 'Draft' && (
+        <div className="pw-draft">
+          <span className="pw-draft-ico">✏️</span>
+          <div><b>Draft — only you and PC can see this project.</b><span>The team doesn't see these tasks and hasn't been notified. Review everything, then make it live.</span></div>
+          {isOwner && <button className="pm-btn gold" onClick={async () => {
+            const n = tasks.filter(t => !isDone(t)).length;
+            const people = [...new Set(tasks.flatMap(t => splitNames(t.assignedTo)))].length;
+            if (!window.confirm(`Make “${project.name}” live?\n\n${n} tasks will appear in ${people} people's task lists and everyone on the project will be notified.`)) return;
+            const r = await api('publishProject', { projectId: project.id });
+            if (r.status === 'ok') { notify(`🚀 “${project.name}” is live — ${r.tasks ?? n} tasks sent to the team`); reload(); } else notify(r.message || 'Could not make it live.');
+          }}>🚀 Make live</button>}
+        </div>
+      )}
       <div className="pw-progress"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
       <nav className="pw-tabs" role="tablist">
         {TABS.map(([id, label]) => (

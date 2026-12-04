@@ -99,6 +99,7 @@ export default function Projects({ apiUrl, me, team, holidays, channels, allTask
     const st = c.p.status;
     if (filter === 'active' && st !== 'Active') return false;
     if (filter === 'hold' && st !== 'On hold') return false;
+    if (filter === 'draft' && st !== 'Draft') return false;
     if (filter === 'done' && st !== 'Completed') return false;
     if (brand && c.p.brand !== brand) return false;
     if (onlyMine && !['lead', 'colead', 'member', 'viewer'].includes(c.role) && !(c.p.createdBy === me.name)) return false;
@@ -109,6 +110,7 @@ export default function Projects({ apiUrl, me, team, holidays, channels, allTask
   const counts = {
     active: cards.filter(c => c.p.status === 'Active').length,
     hold: cards.filter(c => c.p.status === 'On hold').length,
+    draft: cards.filter(c => c.p.status === 'Draft').length,
     done: cards.filter(c => c.p.status === 'Completed').length,
   };
   const live = cards.filter(c => c.p.status === 'Active');
@@ -119,7 +121,8 @@ export default function Projects({ apiUrl, me, team, holidays, channels, allTask
     const r = await api('createProject', { project, tasks: newTasks });
     setBusy(false);
     if (r.status === 'ok') {
-      notify(`📁 “${project.name}” created — ${newTasks.length} tasks assigned`);
+      notify(project.draft ? `✏️ “${project.name}” saved as a draft — press “Make live” when it's ready` : `📁 “${project.name}” created — ${newTasks.length} tasks assigned`);
+      if (project.draft) setFilter('draft');
       await load();
       setView({ kind: 'project', id: project.id, tab: 'overview' });
       setTimeout(load, 3000);
@@ -179,7 +182,7 @@ export default function Projects({ apiUrl, me, team, holidays, channels, allTask
                 </div>
                 <div className="ph-filters">
                   <div className="pm-seg">
-                    {[['active', 'Active'], ['hold', 'On hold'], ['done', 'Completed']].map(([id, l]) => (
+                    {[['active', 'Active'], ...(isOwner ? [['draft', 'Drafts']] : []), ['hold', 'On hold'], ['done', 'Completed']].map(([id, l]) => (
                       <button key={id} className={filter === id ? 'on' : ''} onClick={() => setFilter(id)}>{l}<span>{counts[id]}</span></button>
                     ))}
                   </div>

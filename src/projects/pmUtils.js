@@ -45,6 +45,7 @@ export function projectEnd(project, tasks) {
 export function autoHealth(project, tasks) {
   if (project.status === 'Completed') return 'done';
   if (project.status === 'On hold') return 'hold';
+  if (project.status === 'Draft') return 'draft';
   const today = todayYmd();
   const progress = projectProgress(tasks);
   const start = project.start || today;
@@ -64,12 +65,13 @@ export const HEALTH = {
   delayed: { label: 'Delayed', dot: '🔴', cls: 'h-bad' },
   done: { label: 'Completed', dot: '✅', cls: 'h-done' },
   hold: { label: 'On hold', dot: '⏸', cls: 'h-hold' },
+  draft: { label: 'Draft', dot: '✏️', cls: 'h-draft' },
 };
 
 // The Lead's latest status (if posted in the last 8 days) wins over the automatic one.
 export function displayHealth(project, tasks, updates) {
   const auto = autoHealth(project, tasks);
-  if (auto === 'done' || auto === 'hold') return { health: auto, auto, byLead: null };
+  if (auto === 'done' || auto === 'hold' || auto === 'draft') return { health: auto, auto, byLead: null };
   const last = updates.find(u => u.projectId === project.id && u.type === 'status');
   if (last && (Date.now() - new Date(last.at).getTime()) < 8 * 86400000) return { health: last.health, auto, byLead: last };
   return { health: auto, auto, byLead: null };

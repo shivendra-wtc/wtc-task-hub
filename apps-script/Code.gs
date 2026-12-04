@@ -142,6 +142,7 @@ function doPost(e) {
 }
 
 function doPostProjects_(action, data) {
+  if (action === "publishProject") return publishProject(data.projectId, data.userId, data.userName);
   if (action === "createProject") return createProject(data.project, data.tasks, data.userId, data.userName);
   if (action === "updateProject") return updateProject(data.projectId, data.updates, data.userId, data.userName);
   if (action === "addProjectTask") return addProjectTask(data.projectId, data.task, data.userId, data.userName);
@@ -314,6 +315,7 @@ function getArchive() {
   const tasks = [];
   for (let i = 1; i < data.length; i++) {
     if (data[i][0] && data[i][13] === "Yes") {
+      if (data[i][23] && data[i][6] !== "Completed") continue; // a draft project's task, not real archive
       tasks.push({
         id: data[i][0],
         assignedTo: data[i][1],
@@ -3366,7 +3368,7 @@ const REVIEW_HEADERS_ = ["ID", "Project ID", "Task ID", "Version", "Link", "Note
   "Stage", "Status", "Comments (JSON)", "Decided By", "Decided At", "Task Title"];
 const PUPDATE_HEADERS_ = ["ID", "Project ID", "Type", "By", "At", "Health", "Note", "Snapshot (JSON)"];
 const PTEMPLATE_HEADERS_ = ["ID", "Name", "Icon", "Color", "Description", "Definition (JSON)", "Created By", "Created At", "Active"];
-const PM_ACTIONS_ = ["createProject", "updateProject", "addProjectTask", "updateProjectTasks", "deleteProjectTask", "submitReview",
+const PM_ACTIONS_ = ["publishProject", "createProject", "updateProject", "addProjectTask", "updateProjectTasks", "deleteProjectTask", "submitReview",
   "decideReview", "commentReview", "postProjectUpdate", "saveProjectTemplate", "deleteProjectTemplate", "closeProject", "markLeave", "cancelLeave"];
 const PROJECT_TASK_COL_ = 24;   // X — Project ID
 const PROJECT_INFO_COL_ = 25;   // Y — Project Info (auto)
@@ -3546,7 +3548,7 @@ function getProjectsData(userId) {
   try { const hit = cache.get(ckey); if (hit) return ContentService.createTextOutput(hit).setMimeType(ContentService.MimeType.JSON); } catch (e) {}
   const isOwner = pmIsOwner_(userId);
   const all = readProjects_().filter(p => p.status !== "Archived");
-  const visible = all.filter(p => isOwner || pmRole_(p, userId));
+  const visible = all.filter(p => isOwner || (p.status !== "Draft" && pmRole_(p, userId)));
   const ids = visible.map(p => p.id);
   const idSet = {}; ids.forEach(id => { idSet[id] = true; });
   const tasks = readProjectTasks_(ids);
@@ -3591,10 +3593,12 @@ function getProjectsData(userId) {
   return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
 }
 
-function pmTaskRow_(t, projectId, assignedBy, info) {
+// Draft projects keep their tasks archived ("Yes") so they stay out of everyone's task list
+// until an owner presses "Make live" (publishProject).
+function pmTaskRow_(t, projectId, assignedBy, info, hidden) {
   return [
     t.id, t.assignedTo, pmStr_(t.taskDetails, 500), pmStr_(t.remarks || "", 2000), t.priority || "Medium", t.targetDate,
-    t.status || "Not Started", "", 0, "", assignedBy, getIndiaDate(), t.channel || "Other", "No", "General", "",
+    t.status || "Not Started", "", 0, "", assignedBy, getIndiaDate(), t.channel || "Other", hidden ? "Yes" : "No", "General", "",
     "", "", "Project", "", "", "", "", projectId, JSON.stringify(info)
   ];
 }
@@ -3620,7 +3624,7 @@ function createProject(project, tasks, userId, userName) {
       .filter((m, i, a) => m.id && a.findIndex(x => x.id === m.id) === i && m.id !== String(project.leadId));
     const p = {
       id: pmStr_(project.id, 40), name: pmStr_(project.name, 120), icon: pmStr_(project.icon || "📁", 8), color: pmStr_(project.color || "#2563eb", 20),
-      brand: pmStr_(project.brand, 40), template: pmStr_(project.template, 60), status: "Active",
+      brand: pmStr_(project.brand, 40), template: pmStr_(project.template, 60), status: project.draft ? "Draft" : "Active",
       start: pmDate_(project.start) || getIndiaDate(), keyDate: pmDate_(project.keyDate), leadId: String(project.leadId || userId),
       members: members, brief: project.brief || {}, kpis: (project.kpis || []).slice(0, 12), phases: (project.phases || []).slice(0, 20),
       links: (project.links || []).slice(0, 100), settings: Object.assign({ qc: true, autoCalendar: true }, project.settings || {}),
@@ -3646,14 +3650,21 @@ function createProject(project, tasks, userId, userName) {
       assignees.forEach(a => { perPerson[a] = (perPerson[a] || 0) + 1; });
       const info = pmCleanInfo_(Object.assign({}, t, { deps: (t.deps || []).map(k => keyToId[String(k)]).filter(Boolean), order: i }));
       return pmTaskRow_({ id: maxId + 1 + i, assignedTo: assignees.join(", ") || userName, taskDetails: t.taskDetails, remarks: t.remarks,
-        priority: t.priority, targetDate: pmDate_(t.targetDate) || p.keyDate, channel: t.channel }, p.id, userName, info);
+        priority: t.priority, targetDate: pmDate_(t.targetDate) || p.keyDate, channel: t.channel }, p.id, userName, info, p.status === "Draft");
     });
     if (rows.length) {
       const start = tSheet.getLastRow() + 1;
       tSheet.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
     }
-    logProject_(p.id, userName, "created the project" + (p.template ? " from the " + p.template + " template" : "") + " with " + rows.length + " tasks");
-    // One notification per person (not one per task).
+    logProject_(p.id, userName, "created the project" + (p.template ? " from the " + p.template + " template" : "") + " with " + rows.length + " tasks" + (p.status === "Draft" ? " (as a draft)" : ""));
+    if (p.status === "Draft") return jsonResponse({status: "ok", id: p.id, tasks: rows.length, draft: true});
+    pmAnnounce_(p, perPerson, userName);
+    return jsonResponse({status: "ok", id: p.id, tasks: rows.length});
+  });
+}
+
+// Tells the Lead, co-leads, members and everyone with tasks — one notification each.
+function pmAnnounce_(p, perPerson, userName) {
     const map = pmTeamMap_();
     const notified = {};
     [p.leadId].concat(p.members.map(m => m.id)).forEach(id => {
@@ -3669,7 +3680,31 @@ function createProject(project, tasks, userId, userName) {
       if (notified[name] || name === userName) return;
       pmNotify_([name], "project_added", p, p.name + " · " + perPerson[name] + " task" + (perPerson[name] > 1 ? "s" : "") + " for you", userName);
     });
-    return jsonResponse({status: "ok", id: p.id, tasks: rows.length});
+}
+
+// "Make live": a draft becomes Active, its tasks appear in people's task lists and
+// everyone involved is notified once.
+function publishProject(projectId, userId, userName) {
+  if (!pmIsOwner_(userId)) return jsonResponse({status: "error", message: "Only PC or Shivendra can make a project live."});
+  return withScriptLock_(() => {
+    const p = readProjects_().find(x => x.id === String(projectId));
+    if (!p) return jsonResponse({status: "error", message: "Project not found"});
+    if (p.status !== "Draft") return jsonResponse({status: "ok", already: true});
+    const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName("Tasks");
+    const found = pmFindProjectTaskRows_(sheet, p.id);
+    const perPerson = {};
+    let shown = 0;
+    found.rows.forEach(i => {
+      const r = found.data[i];
+      if (r[6] === "Completed") return;
+      if (r[13] === "Yes") { sheet.getRange(i + 1, 14).setValue("No"); shown++; }
+      pmAssigneeList_(r[1]).forEach(a => { perPerson[a] = (perPerson[a] || 0) + 1; });
+    });
+    p.status = "Active";
+    writeProject_(p);
+    logProject_(p.id, userName, "🚀 made the project live — " + shown + " tasks are now in people's task lists");
+    pmAnnounce_(p, perPerson, userName);
+    return jsonResponse({status: "ok", tasks: shown});
   });
 }
 
@@ -3687,6 +3722,7 @@ function updateProject(projectId, updates, userId, userName) {
       if (k === "leadId" && role !== "owner") return jsonResponse({status: "error", message: "Only PC or Shivendra can change the Lead."});
       if (!canManage && !(role === "member" && (k === "kpis" || k === "links"))) return jsonResponse({status: "error", message: "Only the project Lead can change this."});
     }
+    if (p.status === "Draft" && updates.status && updates.status !== "Archived" && updates.status !== "Draft") return jsonResponse({status: "error", message: "Use “Make live” to start a draft project."});
     if (role === "colead" && updates.members) {
       const before = pmCoLeadIds_(p).sort().join(",");
       const after = (updates.members || []).filter(m => m.role === "colead").map(m => String(m.id)).sort().join(",");
@@ -3700,16 +3736,17 @@ function updateProject(projectId, updates, userId, userName) {
       else if (k === "members") v = (v || []).map(m => ({ id: String(m.id), role: PM_MEMBER_ROLES_.indexOf(m.role) !== -1 ? m.role : "member" }))
         .filter((m, i, a) => m.id && map[m.id] && a.findIndex(x => x.id === m.id) === i);
       else if (k === "milestones") v = pmCleanMilestones_(v);
-      else if (k === "status") v = ["Active", "On hold", "Completed", "Archived"].indexOf(v) !== -1 ? v : p.status;
+      else if (k === "status") v = ["Active", "On hold", "Completed", "Archived", "Draft"].indexOf(v) !== -1 ? v : p.status;
       else if (typeof v === "string") v = pmStr_(v, 1000);
       p[k] = v;
     });
     if (p.members) p.members = p.members.filter(m => m.id !== String(p.leadId));
     if (updates.status === "Archived" && role !== "owner") return jsonResponse({status: "error", message: "Only PC or Shivendra can archive a project."});
+
     if (updates.status === "Active" && p.closedAt) p.closedAt = "";
     writeProject_(p);
     // Newly added people get told.
-    const added = [p.leadId].concat(p.members.map(m => m.id)).filter(id => !beforeIds[id] && map[id] && map[id] !== userName);
+    const added = p.status === "Draft" ? [] : [p.leadId].concat(p.members.map(m => m.id)).filter(id => !beforeIds[id] && map[id] && map[id] !== userName);
     added.forEach(id => {
       const mr = (p.members.find(m => m.id === id) || {}).role;
       const r = id === p.leadId ? "the Lead" : mr === "viewer" ? "a Viewer" : mr === "colead" ? "a Co-lead" : "a Member";
@@ -3742,8 +3779,8 @@ function addProjectTask(projectId, task, userId, userName) {
     const assignees = pmAssigneeList_(task.assignedTo);
     const info = pmCleanInfo_(Object.assign({}, task, { order: Date.now() % 100000000 }));
     sheet.appendRow(pmTaskRow_({ id: id, assignedTo: assignees.join(", ") || userName, taskDetails: task.taskDetails, remarks: task.remarks,
-      priority: task.priority, targetDate: pmDate_(task.targetDate) || p.keyDate, channel: task.channel }, p.id, userName, info));
-    assignees.filter(a => a !== userName).forEach(a => {
+      priority: task.priority, targetDate: pmDate_(task.targetDate) || p.keyDate, channel: task.channel }, p.id, userName, info, p.status === "Draft"));
+    assignees.filter(a => a !== userName && p.status !== "Draft").forEach(a => {
       addToInbox(a, { type: "new_task", taskId: id, from: userName, title: "[" + p.name + "] " + task.taskDetails, priority: task.priority || "Medium" });
     });
     logProject_(p.id, userName, "added task “" + pmStr_(task.taskDetails, 120) + "”");
@@ -3777,7 +3814,7 @@ function updateProjectTasks(projectId, items, userId, userName) {
         const list = pmAssigneeList_(u.assignedTo);
         if (list.length) {
           r[1] = list.join(", ");
-          list.filter(a => oldAssignees.indexOf(a) === -1 && a !== userName).forEach(a => {
+          list.filter(a => oldAssignees.indexOf(a) === -1 && a !== userName && p.status !== "Draft").forEach(a => {
             addToInbox(a, { type: "new_task", taskId: r[0], from: userName, title: "[" + p.name + "] " + r[2], priority: r[4] || "Medium" });
           });
         }
